@@ -157,3 +157,7 @@ pytest -q --cov=app --cov-report=term-missing
 
 - Скорее всего я сюда залезу ещё раз, буду как то менять, хз. Но если
 это случится, то создам под это новую репу, в текущей коммитов кроме возможной подправки ридмика не будет. А за обновлениями милости прошу в мой тгк https://t.me/cmd_phaeton_oq
+
+![rukiaaaaaaaaaaa](https://github.com/user-attachments/assets/4ece28a4-53dd-482d-a6b5-93bd3588ce67)
+
+
