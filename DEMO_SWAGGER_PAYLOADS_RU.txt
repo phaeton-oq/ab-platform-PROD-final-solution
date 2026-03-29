@@ -1,0 +1,516 @@
+﻿AB Platform: готовые JSON для Swagger (подробно, по порядку)
+
+Цель:
+1) Пройти демо последовательно.
+2) Понять, где брать EXP_ID и DECISION_ID.
+3) Не путаться в payload во время защиты.
+
+============================================================
+0) БАЗОВЫЕ ПРАВИЛА ПЕРЕД СТАРТОМ
+============================================================
+
+Swagger:
+- http://localhost:8000/docs
+
+Важно:
+- Не открывай http://0.0.0.0:8000/docs в браузере.
+- Используй localhost или 127.0.0.1.
+
+Headers для защищенных endpoint:
+- X-User-Id: admin
+- X-Role: admin
+- В Swagger можно задать X-User-Id/X-Role через Authorize.
+
+Во всех POST запросах:
+- Нажать "Try it out"
+- Вставить JSON
+- Нажать "Execute"
+
+КРУПНОЕ ПРИМЕЧАНИЕ (ОБЯЗАТЕЛЬНО):
+- Guardrails / Autopilot / pending attribution считаются в скользящем окне относительно серверного времени (now UTC).
+- Поэтому все поля occurred_at для этих сценариев должны быть "свежими" (текущее UTC время).
+- Во всех примерах ниже есть пометка PUT CURRENT UTC HERE: обязательно подставляй текущее UTC.
+
+Как быстро получить текущее UTC:
+1) Linux/macOS:
+   date -u +"%Y-%m-%dT%H:%M:%SZ"
+2) Python (любой ОС):
+   python -c "from datetime import datetime,timezone; print(datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'))"
+
+
+============================================================
+1) ПРОВЕРКА ЖИЗНИ СЕРВИСА (без body)
+============================================================
+
+1. GET /health
+Ожидаемо:
+{
+  "status": "ok"
+}
+
+2. GET /ready
+Ожидаемо:
+{
+  "status": "ready"
+}
+
+
+============================================================
+2) СОЗДАТЬ ФЛАГ
+============================================================
+
+Endpoint:
+- POST /api/v1/flags
+
+JSON:
+{
+  "key": "button_color_demo_001",
+  "value_type": "string",
+  "default_value": "green",
+  "description": "demo flag"
+}
+
+Ожидаемо в ответе:
+- key = button_color_demo_001
+- default_value = green
+
+
+============================================================
+3) СОЗДАТЬ ЭКСПЕРИМЕНТ
+============================================================
+
+Endpoint:
+- POST /api/v1/experiments
+
+JSON:
+{
+  "flag_key": "button_color_demo_001",
+  "name": "button color demo",
+  "traffic_allocation_pct": 100,
+  "variants": [
+    {
+      "key": "A",
+      "value": "blue",
+      "weight_pct": 50,
+      "is_control": true
+    },
+    {
+      "key": "B",
+      "value": "red",
+      "weight_pct": 50,
+      "is_control": false
+    }
+  ],
+  "targeting_rule_json": null,
+  "metric_keys": [
+    "conversion_rate"
+  ]
+}
+
+============================================================
+КАК ПОЛУЧИТЬ EXP_ID
+============================================================
+
+EXP_ID создается автоматически backend'ом.
+
+После Execute смотри response body:
+{
+  "id": "4293ffdf-b4ac-41e9-bf7f-d11db8dfa1b1",
+  ...
+}
+
+Вот это поле "id" и есть EXP_ID.
+
+Дальше:
+1) Скопируй значение id.
+2) Сохрани его в блокнот рядом как:
+   EXP_ID = 4293ffdf-b4ac-41e9-bf7f-d11db8dfa1b1
+3) Подставляй этот id в пути:
+   /api/v1/experiments/{experiment_id}/...
+
+
+============================================================
+4) SUBMIT REVIEW
+============================================================
+
+Endpoint:
+- POST /api/v1/experiments/{EXP_ID}/submit-review
+
+Body:
+- не нужен
+
+Ожидаемо:
+- status станет in_review
+
+
+============================================================
+5) APPROVE REVIEW
+============================================================
+
+Endpoint:
+- POST /api/v1/experiments/{EXP_ID}/review
+
+JSON:
+{
+  "decision": "approve",
+  "comment": "ok for demo"
+}
+
+Ожидаемо:
+- status станет approved
+
+
+============================================================
+6) START EXPERIMENT
+============================================================
+
+Endpoint:
+- POST /api/v1/experiments/{EXP_ID}/start
+
+Body:
+- не нужен
+
+Ожидаемо:
+- status станет running
+
+
+============================================================
+7) DECIDE
+============================================================
+
+Endpoint:
+- POST /api/v1/decide
+
+JSON:
+{
+  "subject_id": "u-demo-1",
+  "attributes": {},
+  "flag_keys": [
+    "button_color_demo_001"
+  ]
+}
+
+Ожидаемо:
+- source = "experiment"
+- reason = "variant_assigned" или "sticky"
+- experiment_id != null
+- variant_key != null
+- decision_id != null
+
+============================================================
+КАК ПОЛУЧИТЬ DECISION_ID
+============================================================
+
+После Execute смотри:
+{
+  "decisions": [
+    {
+      "decision_id": "3945cb93-1c02-40ea-993f-7b0d5a26a057",
+      ...
+    }
+  ]
+}
+
+Это значение decision_id и есть DECISION_ID.
+
+Дальше:
+1) Скопируй decision_id.
+2) Сохрани как:
+   DECISION_ID = 3945cb93-1c02-40ea-993f-7b0d5a26a057
+3) Подставляй DECISION_ID в события.
+
+
+============================================================
+8) EVENTS BATCH (валидный пакет)
+============================================================
+
+Endpoint:
+- POST /api/v1/events/batch
+
+PUT CURRENT UTC HERE:
+- Замени каждое значение "2000-01-01T00:00:00Z"/"2000-01-01T00:00:05Z" на текущее UTC.
+
+JSON (замени DECISION_ID на свой):
+{
+  "events": [
+    {
+      "event_id": "evt-exp-001",
+      "decision_id": "DECISION_ID",
+      "event_key": "exposure",
+      "occurred_at": "2000-01-01T00:00:00Z",
+      "props": {}
+    },
+    {
+      "event_id": "evt-conv-001",
+      "decision_id": "DECISION_ID",
+      "event_key": "conversion",
+      "occurred_at": "2000-01-01T00:00:05Z",
+      "props": {}
+    }
+  ]
+}
+
+Ожидаемо:
+- accepted >= 2
+- duplicates = 0
+- rejected = 0
+
+
+============================================================
+9) EVENTS BATCH (dedup-проверка)
+============================================================
+
+Endpoint:
+- POST /api/v1/events/batch
+
+PUT CURRENT UTC HERE:
+- Замени "2000-01-01T00:00:05Z" на текущее UTC.
+
+JSON (дубликат event_id):
+{
+  "events": [
+    {
+      "event_id": "evt-conv-001",
+      "decision_id": "DECISION_ID",
+      "event_key": "conversion",
+      "occurred_at": "2000-01-01T00:00:05Z",
+      "props": {}
+    }
+  ]
+}
+
+Ожидаемо:
+- duplicates > 0
+
+
+============================================================
+10) REPORT
+============================================================
+
+Endpoint:
+- GET /api/v1/reports/experiments/{EXP_ID}
+
+Query параметры (в Swagger отдельными полями):
+- from = 2020-01-01T00:00:00Z
+- to = 2035-01-01T00:00:00Z
+- granularity = hour
+
+Ожидаемо:
+- variants не пустой
+- метрики видны по вариантам
+- есть conversion_rate
+
+
+============================================================
+11) СОЗДАТЬ GUARDRAIL
+============================================================
+
+Endpoint:
+- POST /api/v1/experiments/{EXP_ID}/guardrails
+
+JSON:
+{
+  "metric_key": "error_rate",
+  "threshold": 0.1,
+  "window_minutes": 10,
+  "action": "pause"
+}
+
+Ожидаемо:
+- правило создано
+
+
+============================================================
+12) СПРОВОЦИРОВАТЬ GUARDRAIL
+============================================================
+
+Endpoint:
+- POST /api/v1/events/batch
+
+PUT CURRENT UTC HERE:
+- Замени "2000-01-01T00:01:00Z"/"2000-01-01T00:01:05Z" на текущее UTC.
+
+JSON:
+{
+  "events": [
+    {
+      "event_id": "evt-exp-002",
+      "decision_id": "DECISION_ID",
+      "event_key": "exposure",
+      "occurred_at": "2000-01-01T00:01:00Z",
+      "props": {}
+    },
+    {
+      "event_id": "evt-err-001",
+      "decision_id": "DECISION_ID",
+      "event_key": "error",
+      "occurred_at": "2000-01-01T00:01:05Z",
+      "props": {}
+    }
+  ]
+}
+
+Дальше:
+1) ОСНОВНОЙ путь: вызови POST /api/v1/admin/jobs/run
+   Headers:
+   - X-User-Id: admin
+   - X-Role: admin
+2) Ожидаемо:
+   - в ответе видно "guardrails_fired": >= 1
+   - или минимум появляется запись в GET /api/v1/guardrails/triggers
+3) Опционально (альтернатива): можно подождать ~35 секунд, чтобы scheduler отработал сам.
+
+
+============================================================
+13) ПРОВЕРИТЬ СТАТУС ЭКСПЕРИМЕНТА
+============================================================
+
+Endpoint:
+- GET /api/v1/experiments/{EXP_ID}
+
+Ожидаемо:
+- status = paused (или completed, если действие rollback)
+
+
+============================================================
+14) ПРОВЕРИТЬ АУДИТ GUARDRAIL
+============================================================
+
+Endpoint:
+- GET /api/v1/guardrails/triggers
+
+Ожидаемо:
+- есть запись с metric_key, threshold, actual_value, action, triggered_at
+
+
+============================================================
+15) МИНИ-СЦЕНАРИЙ B4-5 (pending attribution, опционально)
+============================================================
+
+Цель:
+- Показать, что conversion без exposure сначала не учитывается в метриках (pending).
+- После появления exposure и ручного запуска джоб conversion атрибутируется и попадает в отчет.
+
+Рекомендуется:
+- Делать на отдельном свежем эксперименте для максимально чистой демонстрации.
+
+Шаг A. Получить NEW_DECISION_ID:
+- POST /api/v1/decide
+
+JSON:
+{
+  "subject_id": "u-pending-1",
+  "attributes": {},
+  "flag_keys": [
+    "button_color_demo_001"
+  ]
+}
+
+Шаг B. Отправить conversion БЕЗ exposure:
+- POST /api/v1/events/batch
+
+PUT CURRENT UTC HERE:
+- Замени "2000-01-01T00:02:00Z" на текущее UTC.
+
+JSON:
+{
+  "events": [
+    {
+      "event_id": "evt-pending-conv-001",
+      "decision_id": "NEW_DECISION_ID",
+      "event_key": "conversion",
+      "occurred_at": "2000-01-01T00:02:00Z",
+      "props": {}
+    }
+  ]
+}
+
+Шаг C. Проверить отчет (пока conversion не должен добавиться):
+- GET /api/v1/reports/experiments/{EXP_ID}
+- from/to оставь широкими:
+  - from = 2020-01-01T00:00:00Z
+  - to = 2035-01-01T00:00:00Z
+
+Шаг D. Отправить exposure для того же NEW_DECISION_ID:
+- POST /api/v1/events/batch
+
+PUT CURRENT UTC HERE:
+- Замени "2000-01-01T00:02:10Z" на текущее UTC.
+
+JSON:
+{
+  "events": [
+    {
+      "event_id": "evt-pending-exp-001",
+      "decision_id": "NEW_DECISION_ID",
+      "event_key": "exposure",
+      "occurred_at": "2000-01-01T00:02:10Z",
+      "props": {}
+    }
+  ]
+}
+
+Шаг E. Запустить джобы вручную:
+- POST /api/v1/admin/jobs/run
+  - X-User-Id: admin
+  - X-Role: admin
+
+Шаг F. Снова запросить отчет:
+- GET /api/v1/reports/experiments/{EXP_ID}
+- Теперь conversion должен быть учтен (в чистом сценарии conversion_rate становится > 0).
+
+
+============================================================
+16) ПРОВЕРИТЬ МЕТРИКИ СЕРВИСА
+============================================================
+
+Endpoint:
+- GET /metrics
+
+Ожидаемо:
+- Prometheus-метрики с префиксом ab_platform_*
+
+
+============================================================
+17) МИНИ-ШПАРГАЛКА ПО ПЕРЕМЕННЫМ
+============================================================
+
+Что создаешь руками:
+1) flag key:
+   button_color_demo_001
+2) event_id:
+   evt-exp-001, evt-conv-001, evt-err-001 ...
+
+Что создает backend автоматически:
+1) EXP_ID:
+   в ответе POST /api/v1/experiments -> поле id
+2) DECISION_ID:
+   в ответе POST /api/v1/decide -> decisions[0].decision_id
+
+Как подставлять:
+1) EXP_ID подставляешь в URL пути endpoint.
+2) DECISION_ID подставляешь в JSON событий.
+
+
+============================================================
+18) ЧАСТЫЕ ОШИБКИ В ДЕМО
+============================================================
+
+1) Ошибка docs в браузере:
+- проверь адрес: localhost, не 0.0.0.0.
+
+2) Пустой report:
+- слишком узкое окно from/to;
+- не те metric_keys;
+- события не accepted.
+
+3) guardrail не сработал:
+- occurred_at был не свежий (не текущее UTC);
+- не вызвали POST /api/v1/admin/jobs/run;
+- нет exposure/error в нужном окне;
+- слишком высокий threshold.
+
+4) rejected в events:
+- невалидный decision_id;
+- обязательные props отсутствуют;
+- event_key отсутствует в каталоге.

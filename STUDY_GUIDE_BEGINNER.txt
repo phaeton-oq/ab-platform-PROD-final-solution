@@ -1,0 +1,356 @@
+AB Platform: podrobnyi gaid dlya novichka (bez izmeneniya koda)
+
+Data: 2026-02-16
+Proekt: monolitnyi backend na FastAPI + SQLAlchemy + PostgreSQL/SQLite
+
+============================================================
+1) Chto eto za proekt prostymi slovami
+============================================================
+
+Eto servis dlya A/B testov.
+
+On delaet tri glavnye veshchi:
+1. Reshaet, kakoi variant pokazat polzovatelyu (endpoint /api/v1/decide).
+2. Prinimaet sobytiya posle pokaza (endpoint /api/v1/events/batch).
+3. StroIt otchety i ostanavlivaet opasnye eksperimenty (reports + guardrails).
+
+Primer:
+1. Est flag button_color so znacheniem po umolchaniyu green.
+2. Est eksperiment: A=blue, B=red.
+3. Pri zaprose decide servis vozvrashchaet ili default, ili variant.
+4. Prilozhenie posylaet sobytiya exposure/conversion/error.
+5. Servis schitaet metrikI i pri degradatsii mozhet postavit eksperiment na pause.
+
+
+============================================================
+2) Vysokourovnevaya skhema (ASCII)
+============================================================
+
+                +----------------------+
+                |  Product App / FE    |
+                +----------+-----------+
+                           |
+                1) POST /decide
+                           |
+                           v
+                   +---------------+
+                   |  FastAPI API  |
+                   +---------------+
+                           |
+          +----------------+----------------+
+          |                                 |
+          v                                 v
+ +---------------------+         +----------------------+
+ |  Domain Services    |         |  Middleware/Obs      |
+ |  (decide/events/...)|         |  logs + metrics      |
+ +----------+----------+         +----------------------+
+            |
+            v
+ +---------------------+
+ | Repositories + ORM  |
+ +----------+----------+
+            |
+            v
+      +-----------+
+      | DB (SQL)  |
+      +-----------+
+
+Background:
+Scheduler thread -> guardrails_job -> GuardrailsService + AttributionService
+
+
+============================================================
+3) Kak idet zapros po systeme
+============================================================
+
+A) Startup
+1. Uvicorn zapuskaet app.main:app.
+2. V startup hook:
+   - configure_logging()
+   - create_schema_if_needed()
+   - _seed_defaults() (admin, bazovye event/metric)
+   - scheduler.start() (esli vklyuchen v env)
+
+B) Decide flow (/api/v1/decide)
+1. Route: src/app/api/routes/decide.py
+2. Service: src/app/services/decide_service.py
+3. Logika:
+   - est li flag?
+   - est li running eksperiment na etot flag?
+   - prokhodit li targeting?
+   - prokhodit li user protection?
+   - popadaet li v traffic?
+   - vybor varianta (deterministichnyi bucket)
+4. Vsegda sohranyaetsya Decision s decision_id.
+
+C) Events flow (/api/v1/events/batch)
+1. Route: src/app/api/routes/events.py
+2. Service: src/app/services/event_ingest_service.py
+3. Proverki:
+   - dedup po event_id
+   - event type est v kataloge i ne archived
+   - required props prisutstvuyut
+   - decision_id validen
+4. Esli dlya event nuzhna exposure, no ee eshche net -> status pending.
+5. Accepted sobytiya obnovlyayut agregaty cherez MetricsEngine.
+
+D) Attribution reconciliation
+1. Service: src/app/services/attribution_service.py
+2. Pending sobytiya pereproveryayutsya periodicheski.
+3. Esli exposure poyavilas -> accepted.
+4. Esli prosrochilo okno (7 dnei) -> rejected_expired.
+
+E) Reports flow (/api/v1/reports/experiments/{id})
+1. Route: src/app/api/routes/reports.py
+2. Service: src/app/services/reports_service.py
+3. Stroitsya srez po periodu from/to + granularity.
+4. Vydacha po variantam i vybrannym metric_keys.
+
+F) Guardrails flow
+1. Route dlya pravil: src/app/api/routes/guardrails.py
+2. Service: src/app/services/guardrails_service.py
+3. Job: src/app/workers/guardrails_job.py
+4. Pri prevyshenii poroga:
+   - action pause ili rollback_to_control
+   - audit v guardrail_triggers.
+
+
+============================================================
+4) Chto gde lezhit (karta papok)
+============================================================
+
+Root:
+- pyproject.toml            zavisimosti i config instrumentov
+- README.md                 runbook zapuska
+- Dockerfile                obraz API
+- docker-compose.yml        orkestratsiya API + DB
+- Makefile                  udobnye komandy (test/lint/format/up/down)
+- .env.example              primer peremennykh okruzheniya
+- alembic.ini + alembic/*   migratsii
+
+src/app:
+- main.py                   tochka vhoda, startup/shutdown, middleware, routers
+- core/                     config, errors, logging, security
+- db/                       engine/session/ping
+- api/deps.py               DI + RBAC zalezhnosti
+- api/routes/               vse HTTP endpointy
+- schemas/                  Pydantic kontrakty
+- models/                   SQLAlchemy modeli i enumy
+- repositories/             zaprosy k BD
+- services/                 biznes logika
+- workers/                  fonovye zadachi
+- utils/                    hashing/time/jsondsl
+- observability/            Prometheus metrics + tracing helper
+
+tests:
+- conftest.py               test fixtures i podmena DB
+- test_*                    scenarii proverok
+
+docs:
+- architecture/c4_*         C4 diagrammy
+- adr.md                    prinyatye arkh. resheniya
+- limitations.md            ogranicheniya MVP
+- traceability_matrix.md    sootvetstvie kriteriyam
+- demo_scenarios.md         gotovye demo-shagi
+- testing_report.md         test report
+
+
+============================================================
+5) Roli i dostup (RBAC)
+============================================================
+
+Header auth:
+- X-User-Id
+- X-Role
+
+Roli:
+- admin
+- experimenter
+- approver
+- viewer
+
+Gde eto v kode:
+- src/app/api/deps.py
+- src/app/services/auth_service.py
+- src/app/services/rbac_service.py
+
+Vazhno:
+- eto demo-format auth, ne production security.
+
+
+============================================================
+6) Kljuchevye sushchnosti v BD
+============================================================
+
+1. users
+2. feature_flags
+3. experiments
+4. experiment_versions
+5. experiment_reviews
+6. event_types
+7. metrics
+8. decisions
+9. events
+10. guardrail_rules
+11. guardrail_triggers
+12. aggregates
+13. approver_groups + approver_group_members
+
+Smotret:
+- src/app/models/*.py
+
+
+============================================================
+7) Biznes-pravila, kotorye nado umеть obyasnit na zashchite
+============================================================
+
+1. default fallback:
+   esli eksperimenta net ili ne primenilsya -> default znachenie flaga.
+2. determinism:
+   odin i tot zhe subject pri neizmennoi konfiguratsii poluchaet stabilnyi rezultat.
+3. lifecycle:
+   perehody statusov ogranicheny (draft -> in_review -> approved -> running ...).
+4. review policy:
+   bez dostatochnogo approval start zapreshchen.
+5. one active per flag:
+   odnovremenno ne dolzhno byt dvukh running/paused na odin flag.
+6. event dedup:
+   odin event_id ne dolzhen uchityvatsya dva raza.
+7. valid attribution:
+   conversion bez validnoi svyazi s exposure ne dolzhna lomat metrikI.
+8. guardrails:
+   pri degradatsii pravilo srabatyvaet avtomaticheski i ostavlyaet audit sled.
+
+
+============================================================
+8) Chto nado vyuchit, chtoby zashchitit proekt
+============================================================
+
+Minimal'nyi stek:
+1. FastAPI:
+   routers, Depends, middleware, response models, startup/shutdown.
+2. Pydantic:
+   validatsiya request/response.
+3. SQLAlchemy 2.0:
+   modeli, Session, select, constraints, indexes.
+4. Alembic:
+   chto takoe migration i kak primenyaetsya.
+5. A/B osnova:
+   default vs variant, traffic split, determinism, attribution.
+6. Observability:
+   health/readiness, /metrics, structured logs.
+7. Pytest:
+   fixtures, integration tests, negative tests.
+8. Docker/Compose:
+   kak podnimat i proverat servis.
+
+Rekomenduemoe dopolnitel'no:
+1. Postgres indexes i hot-path optimization.
+2. Prometheus basics (counter/histogram).
+3. Rebase/conflicts v Git (dlya bezbol'noi sdachi).
+
+
+============================================================
+9) Plan podgotovki k zashchite (10 dney, praktika orientirovana)
+============================================================
+
+Den 1:
+- Podnyat local + docker.
+- Proiti /health /ready /docs.
+
+Den 2:
+- Proiti decide default + decide experiment.
+
+Den 3:
+- Lifecycle: create -> submit-review -> approve -> start.
+
+Den 4:
+- Events batch: accepted/rejected/duplicates.
+
+Den 5:
+- Reports po periodu i po variantam.
+
+Den 6:
+- Guardrails trigger + audit.
+
+Den 7:
+- Testy + smoke test + lint.
+
+Den 8:
+- Dokumentatsiya: runbook + matrix + limitations.
+
+Den 9:
+- Repititsiya demo 2-3 raza.
+
+Den 10:
+- Otvety na voprosy zhuri + final check.
+
+
+============================================================
+10) Chto pokazat zhuri za 30 minut
+============================================================
+
+1. Start po README (bez ruchnyh "magicheskih" shagov).
+2. /health i /ready.
+3. Flag + experiment + review + start.
+4. /decide (default i experiment).
+5. /events/batch (accepted + duplicate + rejected primer).
+6. /reports/experiments/{id} (period + variants).
+7. Guardrail rule + trigger + audit.
+8. /metrics + primer structured logs.
+9. pytest -q i lint komanda.
+
+
+============================================================
+11) Chasto vstrechaemye problemy
+============================================================
+
+1. Swagger ne otkryvaetsya:
+   - nelzya otkryvat http://0.0.0.0:8000/docs
+   - nado http://localhost:8000/docs
+
+2. App ne podnimaetsya:
+   - proverit DATABASE_URL i dostupnost DB.
+   - startup zavisit ot DB.
+
+3. Push ne idet:
+   - proverit, ne zavershen li rebase.
+   - sdelat git rebase --continue do konca.
+
+
+============================================================
+12) Cheat sheet komand
+============================================================
+
+Lokal'nyi start:
+uvicorn app.main:app --reload --host 0.0.0.0 --port 8000 --app-dir src
+
+Docker:
+docker compose up --build -d
+docker compose ps
+
+Smotret docs:
+http://localhost:8000/docs
+
+Testy:
+pytest -q
+pytest -q tests/test_full_flow_smoke.py
+
+Kachestvo:
+ruff check src tests
+ruff format src tests
+
+
+============================================================
+13) Glavnaya mysl dlya novichka
+============================================================
+
+Ne pytaysya zapomnit ves kod srazu.
+Derzhi v golove tri kljuchevye trassy:
+1) decide
+2) events
+3) report + guardrails
+
+Esli ty mozhesh uverenno obyasnit eti tri potoka i pokazat ikh na demo,
+ty uzhe v sil'noi pozitsii na zashchite.
+
